@@ -14,6 +14,7 @@ from google import genai
 from google.genai import types as genai_types
 from google.oauth2.service_account import Credentials
 
+import auto_sync
 from ui_notices import gemini_retry_wait_html
 
 # Local secrets (Streamlit Cloud uses st.secrets instead)
@@ -25,8 +26,9 @@ SPREADSHEET_ID = "1E9gYdeZUwMEmnwe164io7E47QuXnBfYcELdulUroN_4"
 WORKSHEET_GID = 0
 SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit#gid={WORKSHEET_GID}"
 # gemini-2.5-flash is closed to new API keys. Tried in order; set GEMINI_MODEL (comma-separated) in secrets to override.
-DEFAULT_GEMINI_MODELS = ("gemini-3.5-flash", "gemini-3.8-flash")
+DEFAULT_GEMINI_MODELS = ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite")
 GEMINI_REQUEST_TIMEOUT_SECONDS = 90
+AUTO_SYNC_MINUTES = 60
 
 
 def env_or_secret(key, default=None):
@@ -1579,6 +1581,9 @@ if not creds_ok:
         )
     st.stop()
 
+# Syncs every hour for as long as the app is running.
+auto = auto_sync.start(run_bot, AUTO_SYNC_MINUTES)
+
 # Header
 logo_col, title_col, link_col = st.columns([1, 4, 1.4], vertical_alignment="center")
 with logo_col:
@@ -1604,7 +1609,7 @@ ACTIONS = (
         "sync",
         "Sync new emails",
         "Reads unread emails in the sales inbox, extracts the quote details and adds them to the sheet. "
-        "An email is marked as read only after its rows are saved.",
+        "This also runs by itself every hour.",
         "Sync now",
         "primary",
     ),
@@ -1636,27 +1641,45 @@ for column, (key, title, description, label, kind) in zip(st.columns(3, gap="med
             if st.button(label, key=f"action_{key}", type=kind, use_container_width=True):
                 clicked = key
 
-if clicked == "sync":
-    with st.spinner("Syncing emails…"):
-        show_result(*run_bot())
-elif clicked == "reapply":
-    with st.spinner("Re-applying rules to every row…"):
-        try:
-            show_result(*reapply_all_rules_and_align_sheet())
-        except Exception as exc:
-            show_result("error", f"Could not re-apply the rules: {exc}")
-elif clicked == "columns":
-    with st.spinner("Checking the column headers…"):
-        try:
-            changed, message = ensure_funnel_sheet_columns(get_funnel_worksheet())
-            show_result("success" if changed else "info", message)
-        except Exception as exc:
-            show_result("error", f"Could not check the sheet columns: {exc}")
+if clicked and not auto.lock.acquire(blocking=False):
+    show_result("info", "A sync is already running. Please try again when it has finished.")
+elif clicked:
+    try:
+        if clicked == "sync":
+            with st.spinner("Syncing emails…"):
+                show_result(*run_bot())
+        elif clicked == "reapply":
+            with st.spinner("Re-applying rules to every row…"):
+                show_result(*reapply_all_rules_and_align_sheet())
+        else:
+            with st.spinner("Checking the column headers…"):
+                changed, message = ensure_funnel_sheet_columns(get_funnel_worksheet())
+                show_result("success" if changed else "info", message)
+    except Exception as exc:
+        show_result("error", f"That did not finish: {exc}")
+    finally:
+        auto.lock.release()
+
+
+@st.fragment(run_every=15)
+def show_auto_sync_status():
+    st.caption(auto.status())
+    if auto.last_result and not auto.running:
+        level, message = auto.last_result
+        if level in ("warning", "error"):
+            show_result(level, f"Last automatic sync: {message}")
+        else:
+            st.caption(f"Last result: {message}")
+
+
+st.markdown('<p class="section-label">Automatic sync</p>', unsafe_allow_html=True)
+show_auto_sync_status()
 
 st.markdown('<p class="section-label">Good to know</p>', unsafe_allow_html=True)
 with st.container(border=True):
     st.markdown(
         """
+- An email is marked as read only after its rows are saved.
 - Only emails that are **unread** in the sales inbox are processed. To re-process one, mark it as unread in Gmail.
 - Quote IDs are read from the email body only and written as letter + 3 digits + year, e.g. **I835-26**.
 - Turnaround time counts business days and excludes Pakistan public holidays.

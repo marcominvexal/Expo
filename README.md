@@ -5,9 +5,9 @@ Sales funnel automation for **Exponentia Global**: sync unread Gmail quote email
 ## Features
 
 - Reads unread quote emails via Gmail (IMAP)
-- Extracts circuit rows with Gemini Flash (3.5, falling back to 3.8 when busy; strict JSON schema; override with `GEMINI_MODEL`)
+- Extracts circuit rows with Gemini Flash (3.5, falling back to 3.8 and then 3.5 Flash-Lite when busy; strict JSON schema; override with `GEMINI_MODEL`)
 - Appends rows to the live Google Sheets funnel
-- Streamlit UI for one-click sync
+- Syncs automatically every hour while the app is running (`auto_sync.py`), or on demand from the Streamlit UI
 
 ## Setup
 
